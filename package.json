@@ -14,16 +14,37 @@
     },
     "files": [
         "dist",
-        "src"
+        "src",
+        "LICENSE",
+        "README.md"
     ],
     "scripts": {
         "build": "tsc -p tsconfig.json",
-        "types:check": "tsc -p tsconfig.json --noEmit"
+        "types:check": "tsc -p tsconfig.json --noEmit",
+        "prepublishOnly": "npm run build"
+    },
+    "publishConfig": {
+        "access": "public"
     },
     "repository": {
         "type": "git",
-        "url": "https://github.com/componist/browser-connector.git"
+        "url": "git+https://github.com/componist/browser-connector.git"
     },
     "homepage": "https://github.com/componist/browser-connector",
-    "license": "MIT"
+    "bugs": {
+        "url": "https://github.com/componist/browser-connector/issues"
+    },
+    "keywords": [
+        "observability",
+        "telemetry",
+        "browser",
+        "analytics",
+        "consent",
+        "inspector"
+    ],
+    "author": "componist",
+    "license": "MIT",
+    "devDependencies": {
+        "typescript": "^5.9.3"
+    }
 }
