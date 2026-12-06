@@ -232,7 +232,7 @@ export class ObservabilityBrowser {
                     schema_version: '1',
                     environment: this.environment,
                     sdk: {
-                        name: 'observability-browser',
+                        name: 'browser-connector',
                         version: '0.1.0',
                     },
                     sent_at: new Date().toISOString(),

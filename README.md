@@ -132,7 +132,7 @@ Events sit in an in-memory queue. A flush runs when:
   "schema_version": "1",
   "environment": "production",
   "sdk": {
-    "name": "observability-browser",
+    "name": "browser-connector",
     "version": "0.1.0"
   },
   "sent_at": "2026-12-06T10:00:00.000Z",
