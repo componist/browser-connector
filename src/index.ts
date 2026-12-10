@@ -348,7 +348,7 @@ export class ObservabilityBrowser {
                     environment: this.environment,
                     sdk: {
                         name: 'browser-connector',
-                        version: '0.1.0',
+                        version: '0.1.1',
                     },
                     sent_at: new Date().toISOString(),
                     idempotency_key: uuid(),

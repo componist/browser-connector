@@ -147,7 +147,7 @@ Events sit in an in-memory queue. A flush runs when:
   "environment": "production",
   "sdk": {
     "name": "browser-connector",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "sent_at": "2026-12-06T10:00:00.000Z",
   "idempotency_key": "…",
