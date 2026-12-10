@@ -7,6 +7,7 @@ export type ObservabilityBrowserOptions = {
     environment?: string;
     autoPageViews?: boolean;
     captureJsErrors?: boolean;
+    captureWebVitals?: boolean;
     flushIntervalMs?: number;
 };
 export declare class ObservabilityBrowser {
@@ -15,10 +16,18 @@ export declare class ObservabilityBrowser {
     private readonly environment;
     private readonly autoPageViews;
     private readonly captureJsErrors;
+    private readonly captureWebVitals;
     private readonly queue;
     private consent;
     private flushTimer;
     private started;
+    private webVitalsStarted;
+    private vitalObservers;
+    private reportedVitals;
+    private clsValue;
+    private inpValue;
+    private lcpValue;
+    private onVisibilityChange;
     constructor(options: ObservabilityBrowserOptions);
     start(): this;
     getConsent(): ConsentState;
@@ -55,6 +64,13 @@ export declare class ObservabilityBrowser {
     captureReactError(error: Error, componentStack?: string): void;
     flush(): Promise<void>;
     destroy(): void;
+    private maybeCaptureWebVitals;
+    private stopWebVitals;
+    private observeVital;
+    private captureNavigationTiming;
+    private flushPendingVitals;
+    private emitVital;
+    private navigationType;
     private enqueue;
     private identityPayload;
     private devicePayload;

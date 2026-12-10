@@ -8,11 +8,14 @@ export type ObservabilityBrowserOptions = {
     environment?: string;
     autoPageViews?: boolean;
     captureJsErrors?: boolean;
+    captureWebVitals?: boolean;
     flushIntervalMs?: number;
 };
 
+type WebVitalName = 'LCP' | 'INP' | 'CLS' | 'FCP' | 'TTFB';
+
 type QueuedEvent = {
-    type: 'page_view' | 'js_error' | 'business';
+    type: 'page_view' | 'js_error' | 'business' | 'web_vital';
     occurred_at: string;
     trace_id?: string | null;
     fingerprint?: string | null;
@@ -84,16 +87,45 @@ function getOrCreateId(storage: Storage, key: string): string {
     }
 }
 
+function rateWebVital(name: WebVitalName, value: number): 'good' | 'needs-improvement' | 'poor' {
+    const thresholds: Record<WebVitalName, [number, number]> = {
+        LCP: [2500, 4000],
+        INP: [200, 500],
+        CLS: [0.1, 0.25],
+        FCP: [1800, 3000],
+        TTFB: [800, 1800],
+    };
+    const [good, poor] = thresholds[name];
+
+    if (value <= good) {
+        return 'good';
+    }
+
+    if (value <= poor) {
+        return 'needs-improvement';
+    }
+
+    return 'poor';
+}
+
 export class ObservabilityBrowser {
     private readonly endpoint: string;
     private readonly projectKey: string;
     private readonly environment: string;
     private readonly autoPageViews: boolean;
     private readonly captureJsErrors: boolean;
+    private readonly captureWebVitals: boolean;
     private readonly queue: QueuedEvent[] = [];
     private consent: ConsentState;
     private flushTimer: ReturnType<typeof setInterval> | null = null;
     private started = false;
+    private webVitalsStarted = false;
+    private vitalObservers: PerformanceObserver[] = [];
+    private reportedVitals = new Set<WebVitalName>();
+    private clsValue = 0;
+    private inpValue = 0;
+    private lcpValue: number | null = null;
+    private onVisibilityChange: (() => void) | null = null;
 
     constructor(options: ObservabilityBrowserOptions) {
         this.endpoint = options.endpoint;
@@ -101,6 +133,7 @@ export class ObservabilityBrowser {
         this.environment = options.environment ?? 'production';
         this.autoPageViews = options.autoPageViews ?? true;
         this.captureJsErrors = options.captureJsErrors ?? true;
+        this.captureWebVitals = options.captureWebVitals ?? true;
         this.consent = readConsent();
 
         const flushIntervalMs = options.flushIntervalMs ?? 5000;
@@ -156,6 +189,8 @@ export class ObservabilityBrowser {
             });
         }
 
+        this.maybeCaptureWebVitals();
+
         return this;
     }
 
@@ -169,7 +204,12 @@ export class ObservabilityBrowser {
 
         if (! analytics) {
             this.queue.length = 0;
+            this.stopWebVitals();
+
+            return;
         }
+
+        this.maybeCaptureWebVitals();
     }
 
     async identify(externalUserId: string): Promise<void> {
@@ -327,6 +367,167 @@ export class ObservabilityBrowser {
             clearInterval(this.flushTimer);
             this.flushTimer = null;
         }
+
+        this.stopWebVitals();
+    }
+
+    private maybeCaptureWebVitals(): void {
+        if (
+            this.webVitalsStarted
+            || ! this.captureWebVitals
+            || ! this.consent.analytics
+            || typeof window === 'undefined'
+            || typeof PerformanceObserver === 'undefined'
+        ) {
+            return;
+        }
+
+        this.webVitalsStarted = true;
+        this.observeVital('largest-contentful-paint', (entries) => {
+            const last = entries[entries.length - 1];
+            if (last) {
+                this.lcpValue = last.startTime;
+            }
+        });
+        this.observeVital('layout-shift', (entries) => {
+            for (const entry of entries) {
+                const shift = entry as PerformanceEntry & { hadRecentInput?: boolean; value?: number };
+                if (! shift.hadRecentInput && typeof shift.value === 'number') {
+                    this.clsValue += shift.value;
+                }
+            }
+        });
+        this.observeVital('paint', (entries) => {
+            for (const entry of entries) {
+                if (entry.name === 'first-contentful-paint') {
+                    this.emitVital('FCP', entry.startTime);
+                }
+            }
+        });
+        this.observeVital('event', (entries) => {
+            for (const entry of entries) {
+                if (entry.duration > this.inpValue) {
+                    this.inpValue = entry.duration;
+                }
+            }
+        }, 40);
+        this.captureNavigationTiming();
+
+        this.onVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') {
+                this.flushPendingVitals();
+            }
+        };
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
+        window.addEventListener('pagehide', this.onVisibilityChange);
+    }
+
+    private stopWebVitals(): void {
+        for (const observer of this.vitalObservers) {
+            observer.disconnect();
+        }
+
+        this.vitalObservers = [];
+        this.webVitalsStarted = false;
+
+        if (this.onVisibilityChange && typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', this.onVisibilityChange);
+        }
+
+        if (this.onVisibilityChange && typeof window !== 'undefined') {
+            window.removeEventListener('pagehide', this.onVisibilityChange);
+        }
+
+        this.onVisibilityChange = null;
+    }
+
+    private observeVital(
+        type: string,
+        onEntries: (entries: PerformanceEntry[]) => void,
+        durationThreshold?: number,
+    ): void {
+        try {
+            const observer = new PerformanceObserver((list) => {
+                onEntries(list.getEntries());
+            });
+            const options: PerformanceObserverInit & { durationThreshold?: number } = {
+                type,
+                buffered: true,
+            };
+
+            if (durationThreshold !== undefined) {
+                options.durationThreshold = durationThreshold;
+            }
+
+            observer.observe(options);
+            this.vitalObservers.push(observer);
+        } catch {
+            // This browser does not expose the entry type.
+        }
+    }
+
+    private captureNavigationTiming(): void {
+        if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+            return;
+        }
+
+        const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+
+        if (! navigation || typeof navigation.responseStart !== 'number') {
+            return;
+        }
+
+        this.emitVital('TTFB', navigation.responseStart);
+    }
+
+    private flushPendingVitals(): void {
+        if (this.lcpValue !== null) {
+            this.emitVital('LCP', this.lcpValue);
+        }
+
+        this.emitVital('CLS', this.clsValue);
+
+        if (this.inpValue > 0) {
+            this.emitVital('INP', this.inpValue);
+        }
+
+        void this.flush();
+    }
+
+    private emitVital(name: WebVitalName, value: number): void {
+        if (! this.consent.analytics || this.reportedVitals.has(name) || typeof window === 'undefined') {
+            return;
+        }
+
+        this.reportedVitals.add(name);
+        const rounded = name === 'CLS' ? Math.round(value * 10000) / 10000 : Math.round(value);
+        const navigation = this.navigationType();
+
+        this.enqueue({
+            type: 'web_vital',
+            occurred_at: new Date().toISOString(),
+            trace_id: null,
+            payload: {
+                ...this.identityPayload(),
+                name,
+                value: rounded,
+                rating: rateWebVital(name, rounded),
+                path: window.location.pathname,
+                navigation_type: navigation,
+                consent: { analytics: true },
+            },
+        });
+    }
+
+    private navigationType(): string | null {
+        if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+            return null;
+        }
+
+        const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+        const type = navigation?.type;
+
+        return typeof type === 'string' ? type.slice(0, 32) : null;
     }
 
     private enqueue(event: QueuedEvent): void {

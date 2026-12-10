@@ -1,6 +1,6 @@
 # @componist/browser-connector
 
-Consent-aware browser SDK for [Inspector](https://github.com/componist/browser-connector). It sends page views, JavaScript errors, and custom business events to the Inspector platform.
+Consent-aware browser SDK for [Inspector](https://github.com/componist/browser-connector). It sends page views, Core Web Vitals, JavaScript errors, and custom business events to the Inspector platform.
 
 Nothing is sent until the visitor grants analytics consent. Storage or network failures are swallowed so the host page keeps working.
 
@@ -52,6 +52,7 @@ Until `setConsent(true)`, page views, errors, and `track()` are dropped. A previ
 | `environment` | `production` | Environment name on every batch. |
 | `autoPageViews` | `true` | After `start()`, record the current page and later `pushState` / `popstate` navigations. |
 | `captureJsErrors` | `true` | After `start()`, listen for `window` `error` and `unhandledrejection`. |
+| `captureWebVitals` | `true` | After consent, observe LCP, INP, CLS, FCP, and TTFB and send `web_vital`. |
 | `flushIntervalMs` | `5000` | Interval that flushes the in-memory queue. |
 
 `start()` is safe to call once. A second call does nothing. It does nothing at all when `window` is missing (SSR).
@@ -73,6 +74,7 @@ obs.setConsent(false);
 | Method | Event type | When |
 |---|---|---|
 | `trackPageView()` | `page_view` | `start()` with `autoPageViews`, or a manual call |
+| Web Vitals observers | `web_vital` | `start()` or `setConsent(true)` when `captureWebVitals` is on |
 | `error` / `unhandledrejection` | `js_error` | `start()` with `captureJsErrors` |
 | `track(name, properties)` | `business` | Manual call |
 | `captureReactError(error, componentStack?)` | `js_error` | From a React error boundary |
@@ -89,6 +91,18 @@ Page views also send `url`, `path`, `title`, `referrer`, and a device block: `us
 JavaScript errors send `message`, `filename`, `lineno`, `colno`, and `stack`. Promise rejections use the error message, the string reason, or `"Unhandled promise rejection"`. `captureReactError` joins `error.stack` and the React component stack.
 
 `track('checkout.completed', { order_id: 15 })` sends type `business` with `name` and `properties`.
+
+Web Vitals use the same analytics consent as page views. Nothing is queued until `setConsent(true)` (or a stored consent of `1`). The SDK then observes:
+
+| Name | When it is sent | Rating thresholds (good / needs-improvement / poor) |
+|---|---|---|
+| `TTFB` | Navigation timing, once | 800 ms / 1800 ms |
+| `FCP` | First paint entry, once | 1800 ms / 3000 ms |
+| `LCP` | When the page is hidden | 2500 ms / 4000 ms |
+| `CLS` | When the page is hidden (shifts with recent input are ignored) | 0.1 / 0.25 |
+| `INP` | Longest interaction when the page is hidden | 200 ms / 500 ms |
+
+Each event includes `name`, `value`, `rating` (`good`, `needs-improvement`, `poor`), `path`, and `navigation_type`. `CLS` keeps a decimal value. The other metrics are milliseconds. Set `captureWebVitals: false` to disable this.
 
 Pass `traceId` on `trackPageView`, `trackJsError`, or `track` when the page should line up with a server trace from the Laravel SDK.
 

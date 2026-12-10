@@ -54,16 +54,41 @@ function getOrCreateId(storage, key) {
         return uuid();
     }
 }
+function rateWebVital(name, value) {
+    const thresholds = {
+        LCP: [2500, 4000],
+        INP: [200, 500],
+        CLS: [0.1, 0.25],
+        FCP: [1800, 3000],
+        TTFB: [800, 1800],
+    };
+    const [good, poor] = thresholds[name];
+    if (value <= good) {
+        return 'good';
+    }
+    if (value <= poor) {
+        return 'needs-improvement';
+    }
+    return 'poor';
+}
 export class ObservabilityBrowser {
     constructor(options) {
         this.queue = [];
         this.flushTimer = null;
         this.started = false;
+        this.webVitalsStarted = false;
+        this.vitalObservers = [];
+        this.reportedVitals = new Set();
+        this.clsValue = 0;
+        this.inpValue = 0;
+        this.lcpValue = null;
+        this.onVisibilityChange = null;
         this.endpoint = options.endpoint;
         this.projectKey = options.projectKey;
         this.environment = options.environment ?? 'production';
         this.autoPageViews = options.autoPageViews ?? true;
         this.captureJsErrors = options.captureJsErrors ?? true;
+        this.captureWebVitals = options.captureWebVitals ?? true;
         this.consent = readConsent();
         const flushIntervalMs = options.flushIntervalMs ?? 5000;
         if (typeof window !== 'undefined') {
@@ -109,6 +134,7 @@ export class ObservabilityBrowser {
                 });
             });
         }
+        this.maybeCaptureWebVitals();
         return this;
     }
     getConsent() {
@@ -119,7 +145,10 @@ export class ObservabilityBrowser {
         this.consent = { analytics };
         if (!analytics) {
             this.queue.length = 0;
+            this.stopWebVitals();
+            return;
         }
+        this.maybeCaptureWebVitals();
     }
     async identify(externalUserId) {
         if (!this.consent.analytics || !externalUserId) {
@@ -252,6 +281,136 @@ export class ObservabilityBrowser {
             clearInterval(this.flushTimer);
             this.flushTimer = null;
         }
+        this.stopWebVitals();
+    }
+    maybeCaptureWebVitals() {
+        if (this.webVitalsStarted
+            || !this.captureWebVitals
+            || !this.consent.analytics
+            || typeof window === 'undefined'
+            || typeof PerformanceObserver === 'undefined') {
+            return;
+        }
+        this.webVitalsStarted = true;
+        this.observeVital('largest-contentful-paint', (entries) => {
+            const last = entries[entries.length - 1];
+            if (last) {
+                this.lcpValue = last.startTime;
+            }
+        });
+        this.observeVital('layout-shift', (entries) => {
+            for (const entry of entries) {
+                const shift = entry;
+                if (!shift.hadRecentInput && typeof shift.value === 'number') {
+                    this.clsValue += shift.value;
+                }
+            }
+        });
+        this.observeVital('paint', (entries) => {
+            for (const entry of entries) {
+                if (entry.name === 'first-contentful-paint') {
+                    this.emitVital('FCP', entry.startTime);
+                }
+            }
+        });
+        this.observeVital('event', (entries) => {
+            for (const entry of entries) {
+                if (entry.duration > this.inpValue) {
+                    this.inpValue = entry.duration;
+                }
+            }
+        }, 40);
+        this.captureNavigationTiming();
+        this.onVisibilityChange = () => {
+            if (document.visibilityState === 'hidden') {
+                this.flushPendingVitals();
+            }
+        };
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
+        window.addEventListener('pagehide', this.onVisibilityChange);
+    }
+    stopWebVitals() {
+        for (const observer of this.vitalObservers) {
+            observer.disconnect();
+        }
+        this.vitalObservers = [];
+        this.webVitalsStarted = false;
+        if (this.onVisibilityChange && typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', this.onVisibilityChange);
+        }
+        if (this.onVisibilityChange && typeof window !== 'undefined') {
+            window.removeEventListener('pagehide', this.onVisibilityChange);
+        }
+        this.onVisibilityChange = null;
+    }
+    observeVital(type, onEntries, durationThreshold) {
+        try {
+            const observer = new PerformanceObserver((list) => {
+                onEntries(list.getEntries());
+            });
+            const options = {
+                type,
+                buffered: true,
+            };
+            if (durationThreshold !== undefined) {
+                options.durationThreshold = durationThreshold;
+            }
+            observer.observe(options);
+            this.vitalObservers.push(observer);
+        }
+        catch {
+            // This browser does not expose the entry type.
+        }
+    }
+    captureNavigationTiming() {
+        if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+            return;
+        }
+        const navigation = performance.getEntriesByType('navigation')[0];
+        if (!navigation || typeof navigation.responseStart !== 'number') {
+            return;
+        }
+        this.emitVital('TTFB', navigation.responseStart);
+    }
+    flushPendingVitals() {
+        if (this.lcpValue !== null) {
+            this.emitVital('LCP', this.lcpValue);
+        }
+        this.emitVital('CLS', this.clsValue);
+        if (this.inpValue > 0) {
+            this.emitVital('INP', this.inpValue);
+        }
+        void this.flush();
+    }
+    emitVital(name, value) {
+        if (!this.consent.analytics || this.reportedVitals.has(name) || typeof window === 'undefined') {
+            return;
+        }
+        this.reportedVitals.add(name);
+        const rounded = name === 'CLS' ? Math.round(value * 10000) / 10000 : Math.round(value);
+        const navigation = this.navigationType();
+        this.enqueue({
+            type: 'web_vital',
+            occurred_at: new Date().toISOString(),
+            trace_id: null,
+            payload: {
+                ...this.identityPayload(),
+                name,
+                value: rounded,
+                rating: rateWebVital(name, rounded),
+                path: window.location.pathname,
+                navigation_type: navigation,
+                consent: { analytics: true },
+            },
+        });
+    }
+    navigationType() {
+        if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+            return null;
+        }
+        const navigation = performance.getEntriesByType('navigation')[0];
+        const type = navigation?.type;
+        return typeof type === 'string' ? type.slice(0, 32) : null;
     }
     enqueue(event) {
         this.queue.push(event);
